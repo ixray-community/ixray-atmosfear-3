@@ -196,7 +196,7 @@ function WeatherManager:change_period(hour)
 	local now = game.get_game_time()
 	local surge = surge_manager.get_surge_manager()
 	local psi = psi_storm_manager.get_psi_storm_manager()
-	if approaching(self.atmosfear.opt_enable_blowout, now, surge._delta, surge.last_surge_time)
+	if approaching(surge:emissions_enabled(), now, surge._delta, surge.last_surge_time)
 		or approaching(self.atmosfear.opt_enable_psi_storm, now, psi._delta, psi.last_psi_storm_time) then
 		self.special = "atmosfear_pre_blowout"
 		self.period_end = math.max(hour, self.period_end) + 1
@@ -221,8 +221,11 @@ end
 function WeatherManager:get_weather_fx()
 	if level.is_wfx_playing() then return level.get_weather() end
 	local fx = self.saved and self.saved.weather_fx
-	if fx and fx ~= "nil" and fx ~= "" then return fx end
-	return nil
+	if not fx or fx == "nil" or fx == "" then return nil end
+	if surge_manager.is_blowout_fx(fx) and not surge_manager.get_surge_manager():emissions_enabled() then
+		return nil
+	end
+	return fx
 end
 
 function WeatherManager:forced_weather_change()

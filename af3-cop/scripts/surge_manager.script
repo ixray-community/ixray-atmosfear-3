@@ -108,7 +108,15 @@ function CSurgeManager:initialize()
 	self.hitFactor=0
 end
 
+function CSurgeManager:emissions_enabled()
+	local enabled = atmosfear.get_atmosfear().opt_enable_blowout
+	return (enabled == true or tonumber(enabled) == 1)
+		and GetRegistryValue("ixray_global_options", "disable_emissions", false) ~= true
+end
+
 function CSurgeManager:start(manual)
+	local disabled = not self:emissions_enabled()
+	if manual and disabled then return end
 	self.game_time_factor=level.get_time_factor()
 	--self.atmosfear.debugMessages[1]:SetText("game_time_factor = "..tostring(self.game_time_factor))
 
@@ -120,10 +128,15 @@ function CSurgeManager:start(manual)
 		self.inited_time:set(Y, M, D, h, m, s + self._delta, ms)
 	end
 
+	if disabled then
+		-- Keep anomaly refreshes on schedule even when emissions are disabled.
+		self:skip_surge(true)
+		return
+	end
 	diff_sec = math.ceil(game.get_game_time():diffSec(self.inited_time)/level.get_time_factor())
 	log("--->start diff_sec="..tostring(diff_sec))
 	local level_name = level.name()
-	if(level_name=="labx8" or level_name=="jupiter_underground" or not self.atmosfear.opt_enable_blowout) then
+	if(level_name=="labx8" or level_name=="jupiter_underground") then
 		--self.atmosfear.debugMessages[12]:SetText("Surge skipped because of level")
 		self.skip_message = true
 		self:skip_surge()
@@ -174,7 +187,7 @@ function CSurgeManager:new_surge_time(reset)
 	end
 end
 
-function CSurgeManager:skip_surge()
+function CSurgeManager:skip_surge(silent)
 	local Y, M, D, h, m, s, ms = 0, 0, 0, 0, 0, 0, 0
 	Y, M, D, h, m, s, ms = self.inited_time:get(Y, M, D, h, m, s, ms)
 	self.last_surge_time:set(Y, M, D, h, m, s + self.surge_time, ms)
@@ -197,8 +210,10 @@ function CSurgeManager:skip_surge()
 	prev_sec				= 0
 
 	self:respawn_artefacts_and_replace_anomaly_zone()
+	if silent then return end
+
 	xr_statistic.inc_surges_counter()
-	if (not self.skip_message and self.atmosfear.opt_enable_blowout) then
+	if not self.skip_message then
 		news_manager.send_tip(db.actor, "st_surge_while_asleep", nil, "recent_surge", nil, nil)
 		self.skip_message = true
 	end
@@ -209,8 +224,7 @@ function CSurgeManager:skip_surge()
 	--self.atmosfear.debugMessages[2]:SetText("level.get_time_factor() = "..tostring(level.get_time_factor()))
 end
 
-local function is_blowout_playing()
-	local fx = level.is_wfx_playing() and level.get_weather()
+function is_blowout_fx(fx)
 	return fx == "fx_blowout_day" or fx == "fx_blowout_night"
 end
 
@@ -247,7 +261,7 @@ function CSurgeManager:end_surge(manual)
 	end
 
 	if(manual or (self.time_forwarded and level_weathers.get_weather_manager().weather_fx)) then
-		if is_blowout_playing() then level.stop_weather_fx() end
+		if level.is_wfx_playing() and is_blowout_fx(level.get_weather()) then level.stop_weather_fx() end
 		level_weathers.get_weather_manager():forced_weather_change()
 	end
 
@@ -272,12 +286,16 @@ function CSurgeManager:end_surge(manual)
 		v:stop()
 	end
 
-	if self.loaded then
+	local enabled = self:emissions_enabled()
+	if self.loaded and enabled then
 		self:kill_all_unhided()
 	end
+	self.loaded = false
 
 	self:respawn_artefacts_and_replace_anomaly_zone()
-	xr_statistic.inc_surges_counter()
+	if enabled then
+		xr_statistic.inc_surges_counter()
+	end
 end
 
 function CSurgeManager:init_surge_covers()
@@ -355,6 +373,10 @@ function CSurgeManager:update()
 	if self.levels_respawn[level.name()] then
 		self:respawn_artefacts_and_replace_anomaly_zone()
 	end
+	if self.started and not self:emissions_enabled() then
+		self:end_surge(true)
+		return
+	end
 	if not(self.started) then
 		local g_time = game.get_game_time()
 		if(self.time_forwarded) then
@@ -370,7 +392,7 @@ function CSurgeManager:update()
 		if(xr_logic.pick_section_from_condlist(get_story_object("actor"), nil, self.condlist) ~= "true") then
 			return
 		end
-		if not(self:get_nearest_cover()) then
+		if self:emissions_enabled() and not self:get_nearest_cover() then
 			self:new_surge_time(true)
 			return
 		end
@@ -386,7 +408,7 @@ function CSurgeManager:update()
 		local rnd_sound=math.ceil(math.random(4000)/1000)
 		prev_sec = diff_sec
 		local level_name = level.name()
-		if(level_name=="labx8" or level_name=="jupiter_underground" or not self.atmosfear.opt_enable_blowout) then
+		if(level_name=="labx8" or level_name=="jupiter_underground") then
 			printf("Surge stopped because of level!")
 			self:end_surge()
 			return
@@ -401,7 +423,7 @@ function CSurgeManager:update()
 		else
 			if self.loaded then
 				-- WeatherManager has already resumed the saved effect.
-				if is_blowout_playing() then self.stages.beginning = true end
+				if level.is_wfx_playing() and is_blowout_fx(level.get_weather()) then self.stages.beginning = true end
 				self.loaded = false
 			end
 			-- blowout begins -----------------------------------------------------------------------------------------------------------------------------------------
@@ -1446,6 +1468,7 @@ end
 
 function start_surge(p)
 	local m = get_surge_manager()
+	if not m:emissions_enabled() then return end
 	if(m:get_nearest_cover()) then
 		m:start(true)
 	else
