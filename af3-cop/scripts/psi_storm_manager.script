@@ -183,6 +183,11 @@ function PsiStormManager:skip_psi_storm()
 	level.set_time_factor(self.game_time_factor)
 end
 
+local function is_psi_storm_playing()
+	local fx = level.is_wfx_playing() and level.get_weather()
+	return fx == "fx_psi_storm_day" or fx == "fx_psi_storm_night"
+end
+
 function PsiStormManager:finish(manual)
 	self.started 			= false
 	self.finished 			= true
@@ -204,7 +209,7 @@ function PsiStormManager:finish(manual)
 			vortex.sound:stop()
 			vortex=nil
 		end
-		if level.is_wfx_playing() then level.stop_weather_fx() end
+		if is_psi_storm_playing() then level.stop_weather_fx() end
 		level_weathers.get_weather_manager():forced_weather_change()
 	end
 	
@@ -361,12 +366,12 @@ function PsiStormManager:update()
 			self:finish()
 		else
 			if self.loaded then
-				if level.is_wfx_playing() then self.stages.beginning = true end
+				if is_psi_storm_playing() then self.stages.beginning = true end
 				self.loaded = false
 			end
 			
 			-- psi storm begins -----------------------------------------------------------------------------------------------------------------------------------------
-			if (diff_sec>=0) and (self.stages['beginning']==nil) then
+			if diff_sec >= 0 and not self.stages.beginning and not level.is_wfx_playing() then
 				if (level.get_time_hours() >= 5 and level.get_time_hours() <= 20) then
 					level.set_weather_fx("fx_psi_storm_day")
 				else

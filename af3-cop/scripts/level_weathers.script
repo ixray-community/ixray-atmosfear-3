@@ -123,7 +123,9 @@ function WeatherManager:reset()
 
 	local hour = game_hour()
 	local saved = self.saved
-	if saved and saved.map and saved.map ~= self.update_level then
+	-- Older CoP saves kept the map on the weather manager only.
+	local saved_map = saved and (saved.map or saved.level_name)
+	if saved_map and saved_map ~= self.update_level then
 		saved = nil
 		self.saved = nil
 	end
@@ -133,6 +135,9 @@ function WeatherManager:reset()
 	self.last_game_hour = hour
 	self.period_end = nil
 	if saved then
+		if saved.weather_cycle and not saved.weather_cycle.map then
+			saved.weather_cycle.map = saved_map
+		end
 		self.last_game_hour = saved.last_game_hour or hour
 		self.period_end = saved.period_end
 		-- Legacy saves recorded only the hour on the 24-hour clock.

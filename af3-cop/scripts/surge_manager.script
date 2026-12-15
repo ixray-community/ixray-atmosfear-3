@@ -209,6 +209,11 @@ function CSurgeManager:skip_surge()
 	--self.atmosfear.debugMessages[2]:SetText("level.get_time_factor() = "..tostring(level.get_time_factor()))
 end
 
+local function is_blowout_playing()
+	local fx = level.is_wfx_playing() and level.get_weather()
+	return fx == "fx_blowout_day" or fx == "fx_blowout_night"
+end
+
 function CSurgeManager:end_surge(manual)
 	self.last_surge_time 	= game.get_game_time()
 	self.started 			= false
@@ -242,7 +247,7 @@ function CSurgeManager:end_surge(manual)
 	end
 
 	if(manual or (self.time_forwarded and level_weathers.get_weather_manager().weather_fx)) then
-		if level.is_wfx_playing() then level.stop_weather_fx() end
+		if is_blowout_playing() then level.stop_weather_fx() end
 		level_weathers.get_weather_manager():forced_weather_change()
 	end
 
@@ -396,11 +401,11 @@ function CSurgeManager:update()
 		else
 			if self.loaded then
 				-- WeatherManager has already resumed the saved effect.
-				if level.is_wfx_playing() then self.stages.beginning = true end
+				if is_blowout_playing() then self.stages.beginning = true end
 				self.loaded = false
 			end
 			-- blowout begins -----------------------------------------------------------------------------------------------------------------------------------------
-			if (diff_sec>=0) and (self.stages['beginning']==nil) then
+			if diff_sec >= 0 and not self.stages.beginning and not level.is_wfx_playing() then
 				if (level.get_time_hours() >= 5 and level.get_time_hours() <= 20) then
 					level.set_weather_fx("fx_blowout_day")
 				else
