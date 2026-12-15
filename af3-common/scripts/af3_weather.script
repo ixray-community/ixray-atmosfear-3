@@ -4,6 +4,29 @@ Manager.__index = Manager
 local fields = {"region", "period", "cycle", "period_end", "cycle_end", "last_hour", "transition", "settings"}
 local prefix = "af3_weather_"
 
+-- The engine may be blending descriptors from two different weather cycles.
+function capture_cycle(map)
+    if map ~= level.name() or level.is_wfx_playing() or not level.get_weather_keyframe_cycle then
+        return nil
+    end
+    local past = level.get_weather_keyframe_cycle(false)
+    local following = level.get_weather_keyframe_cycle(true)
+    if not past or not following then return nil end
+    return {
+        map = map, cycle = level.get_weather(),
+        past_cycle = past, past_section = level.get_past_weather(),
+        next_cycle = following, next_section = level.get_next_weather()
+    }
+end
+
+function restore_cycle(saved, cycle)
+    return saved and saved.map == level.name() and saved.cycle == cycle
+        and saved.past_cycle and saved.past_section and saved.next_cycle and saved.next_section
+        and not level.is_wfx_playing() and level.restore_weather_cycle
+        and level.restore_weather_cycle(cycle, saved.past_cycle, saved.past_section,
+            saved.next_cycle, saved.next_section)
+end
+
 local function hour_now()
     local epoch = game.CTime()
     epoch:set(2012, 1, 1, 0, 0, 0, 0)
@@ -99,7 +122,7 @@ end
 function Manager:moon_phase()
     local mode = self:parameter("moon_phase")
     if string.sub(mode, 1, 4) == "moon" then return string.sub(mode, 5) end
-    local year, month, day, hour = game.get_game_time():get()
+    local year, month, day, hour = game.get_game_time():get(0, 0, 0, 0, 0, 0, 0)
     local months = {31,28,31,30,31,30,31,31,30,31,30,31}
     local days = 365 * (year - 2010) + day
     for i = 1, month - 1 do days = days + months[i] end
@@ -152,14 +175,17 @@ function Manager:script_controls_weather(allow_wfx_reset)
 end
 
 function Manager:reset()
-    local ini = ini_file("game.ltx")
+    if not db.actor then return end
+    local ini = ini_file("game_maps_single.ltx")
     local fallback = self.platform == "cs" and "[default]" or "default"
     local weather = utils.cfg_get_string(ini, level.name(), "weathers", db.actor, false, "", fallback)
-    self.weather_list = xr_logic.parse_condlist(db.actor, level.name(), "weather", weather)
+    self.update_level = level.name()
+    self.weather_list = xr_logic.parse_condlist(db.actor, self.update_level, "weather", weather or fallback)
     local pp = utils.cfg_get_string(ini, level.name(), "postprocess", db.actor, false, "")
     if pp ~= nil then level.add_pp_effector(pp, 999, true) else level.remove_pp_effector(999) end
     -- Resume a saved CS WFX once, without restarting an effect already restored by the engine.
     if self.loaded_fx then
+        self.saved_cycle = nil
         if not level.is_wfx_playing() then level.start_weather_fx_from_time(self.loaded_fx, self.loaded_wfx_time) end
         self.loaded_fx = nil
     end
@@ -172,26 +198,42 @@ function Manager:forced_weather_change()
 end
 
 function Manager:select_weather(forced, preserve_wfx)
-    self.update_level = level.name()
+    if not db.actor then return end
+    if self.update_level ~= level.name() or (not self.weather_list and not preserve_wfx) then
+        self:reset()
+        return
+    end
     local allow_wfx_reset = self.platform == "cs" and forced and not preserve_wfx
-    if self:script_controls_weather(allow_wfx_reset) then self.pending = true; return end
-    local weather = xr_logic.pick_section_from_condlist(db.actor, db.actor, self.weather_list)
+    if self:script_controls_weather(allow_wfx_reset) then
+        self.pending = true
+        self.saved_cycle = nil
+        return
+    end
+    local weather = self.weather_list and xr_logic.pick_section_from_condlist(db.actor, db.actor, self.weather_list)
+    if not weather or weather == "" then weather = self.platform == "cs" and "[default]" or "default" end
     if weather == "atmosfear" then weather = self:dynamic_weather() end
+    local saved = self.saved_cycle
+    self.saved_cycle = nil
     if forced or self.pending or self.force_change or weather ~= self.applied_weather then
-        level.set_weather(weather, forced or self.force_change or false)
+        if self.force_change or not restore_cycle(saved, weather) then
+            level.set_weather(weather, forced or self.force_change or false)
+        end
         self.applied_weather = weather
     end
     self.pending, self.force_change = false, false
 end
 
 function Manager:update()
-    if self.update_time > time_global() then return end
+    if not db.actor or (not self.force_change and self.update_time > time_global()) then return end
     if self.platform == "cs" and benchmark and benchmark.weather then return end
     if self.update_level ~= level.name() then self:reset() else self:select_weather(false) end
     self.update_time = time_global() + 1000
 end
 
 function Manager:save(F)
+    if SetStorageVar then
+        SetStorageVar("af3_weather_cycle", capture_cycle(self.update_level))
+    end
     if self.platform == "cs" then
         set_save_marker(F, "save", false, "WeatherManager")
         F:w_stringZ("")
@@ -207,6 +249,11 @@ function Manager:save(F)
 end
 
 function Manager:load(F)
+    self.saved_cycle = GetStorageVar and GetStorageVar("af3_weather_cycle")
+    self.loaded_fx, self.loaded_wfx_time = nil, nil
+    self.pending, self.force_change = false, false
+    self.weather_list = nil
+    self.update_level = ""
     if self.platform == "cs" then
         set_save_marker(F, "load", false, "WeatherManager")
         F:r_stringZ() -- Native CS graph state; portable state is stored in actor pstor.
@@ -215,7 +262,7 @@ function Manager:load(F)
         if fx ~= "nil" then self.loaded_fx, self.loaded_wfx_time = fx, F:r_float() end
         set_save_marker(F, "load", true, "WeatherManager")
     else
-        self.update_level = F:r_stringZ()
+        F:r_stringZ()
         F:r_u32()
     end
     self.update_time, self.state, self.applied_weather = 0, nil, nil

@@ -154,6 +154,7 @@ function PsiStormManager:new_psi_storm_time(reset)
 	local g_time = game.get_game_time()
 	local psi_storm_start = math.floor(self._delta - g_time:diffSec(self.last_psi_storm_time))
 	local psi_storm_end = math.floor(self._delta+3600 - g_time:diffSec(self.last_psi_storm_time))
+	if not self.surge_manager.last_surge_time or not self.surge_manager._delta then return end
 	local surge_start = math.floor(self.surge_manager._delta - g_time:diffSec(self.surge_manager.last_surge_time))
 	local surge_end = math.floor(self.surge_manager._delta+3600 - g_time:diffSec(self.surge_manager.last_surge_time))
 	
@@ -203,7 +204,7 @@ function PsiStormManager:finish(manual)
 			vortex.sound:stop()
 			vortex=nil
 		end
-		level.stop_weather_fx()
+		if level.is_wfx_playing() then level.stop_weather_fx() end
 		level_weathers.get_weather_manager():forced_weather_change()
 	end
 	
@@ -218,6 +219,8 @@ function PsiStormManager:finish(manual)
 end
 
 function PsiStormManager:init_psi_storm_covers()
+	self.count = 0
+	self.covers = {}
 	local ini = self.ini
 	for i = 0, ini:line_count("list")-1 do
 		temp1, id, temp2 = ini:r_line("list", i, "", "")
@@ -236,8 +239,9 @@ function PsiStormManager:init_psi_storm_covers()
 end
 
 function PsiStormManager:get_nearest_cover()
-	if(self.loaded) then
+	if self.refresh_covers then
 		self:init_psi_storm_covers()
+		self.refresh_covers = false
 	end
 	
 	local hides = {}
@@ -356,7 +360,8 @@ function PsiStormManager:update()
 		if(diff_sec>=self.psi_storm_duration) then
 			self:finish()
 		else
-			if(self.loaded) then
+			if self.loaded then
+				if level.is_wfx_playing() then self.stages.beginning = true end
 				self.loaded = false
 			end
 			
@@ -660,6 +665,7 @@ end
 
 function PsiStormManager:save(packet)
 	SetStorageVar("psi_shtorm_mgr", {
+		delay = self._delta,
 		started 			= self.started,
 		finished 			= self.finished,
 		last_psi_storm_time = utils.get_table_CTime(self.last_psi_storm_time),
@@ -672,23 +678,25 @@ function PsiStormManager:save(packet)
 end
 
 function PsiStormManager:load(packet)
+	self:initialize()
+	self.stages = {}
+	self.refresh_covers = true
 	local data = GetStorageVar("psi_shtorm_mgr", {})
+	self._delta = data.delay or self._delta
 	
 	if data.started ~= nil then self.started = data.started end
 	if data.finished ~= nil then self.finished = data.finished end
-	if data.last_psi_storm_time ~= nil then self.last_psi_storm_time = utils.get_CTime_from_table(data.last_psi_storm_time) end
+	if data.last_psi_storm_time ~= nil then self.last_psi_storm_time = atmosfear.restore_time(data.last_psi_storm_time) end
 	
 	if(self.started) then
-		if data.inited_time ~= nil then self.inited_time = utils.get_CTime_from_table(data.inited_time) end
+		if data.inited_time ~= nil then self.inited_time = atmosfear.restore_time(data.inited_time) end
 		if data.task_given ~= nil then self.task_given = data.task_given end
 		if data.psi_storm_message ~= nil then self.psi_storm_message = data.psi_storm_message end
 		if data.psi_storm_task_sect ~= nil then self.psi_storm_task_sect = data.psi_storm_task_sect end
 		if data.game_time_factor ~= nil then self.game_time_factor = data.game_time_factor end
 	end
 	
-	if self.last_psi_storm_time == nil then
-		self.last_psi_storm_time = game.get_game_time()
-	end
+	self.loaded = self.started
 end
 
 function PsiStormManager:give_psi_storm_hide_task()
@@ -879,4 +887,3 @@ function PsiStormManager:createLight()
 	se_obj.rewrite = {}
 	se_obj.rewrite.direction = direction
 end
-

@@ -79,7 +79,7 @@ function CSurgeManager:initialize()
 	self.surge_time = 222
 	self.inited_time = game.CTime()
 	self.last_surge_time = game.get_game_time()
-	self._delta = math.random(START_MIN_SURGE_TIME, START_MAX_SURGE_TIME) -- global minutes, время между выбросами
+	self._delta = math.random(START_MIN_SURGE_TIME, START_MAX_SURGE_TIME)
 
 	self.count = 0
 	self.covers = {}
@@ -159,6 +159,7 @@ function CSurgeManager:new_surge_time(reset)
 	
 	local g_time = game.get_game_time()
 	local psi_manager= psi_storm_manager.get_psi_storm_manager()
+	if not psi_manager.last_psi_storm_time or not psi_manager._delta then return end
 	local psi_storm_start = math.floor(psi_manager._delta - g_time:diffSec(psi_manager.last_psi_storm_time))
 	local psi_storm_end = math.floor(psi_manager._delta+3600 - g_time:diffSec(psi_manager.last_psi_storm_time))
 	local surge_start = math.floor(self._delta - g_time:diffSec(self.last_surge_time))
@@ -241,8 +242,7 @@ function CSurgeManager:end_surge(manual)
 	end
 
 	if(manual or (self.time_forwarded and level_weathers.get_weather_manager().weather_fx)) then
-		level.stop_weather_fx()
---		level_weathers.get_weather_manager():select_weather(true)
+		if level.is_wfx_playing() then level.stop_weather_fx() end
 		level_weathers.get_weather_manager():forced_weather_change()
 	end
 
@@ -276,6 +276,8 @@ function CSurgeManager:end_surge(manual)
 end
 
 function CSurgeManager:init_surge_covers()
+	self.count = 0
+	self.covers = {}
 	local ini = self.ini
 	for i = 0, ini:line_count("list")-1 do
 		temp1, id, temp2 = ini:r_line("list", i, "", "")
@@ -292,8 +294,9 @@ function CSurgeManager:init_surge_covers()
 end
 
 function CSurgeManager:get_nearest_cover()
-	if(self.loaded) then
+	if self.refresh_covers then
 		self:init_surge_covers()
+		self.refresh_covers = false
 	end
 	local hides = {}
 	utils.copy_table(hides, self.covers)
@@ -344,6 +347,9 @@ function CSurgeManager:update()
 	if(device().precache_frame > 1) then
 		return
 	end
+	if self.levels_respawn[level.name()] then
+		self:respawn_artefacts_and_replace_anomaly_zone()
+	end
 	if not(self.started) then
 		local g_time = game.get_game_time()
 		if(self.time_forwarded) then
@@ -388,7 +394,9 @@ function CSurgeManager:update()
 		if(diff_sec>=self.surge_time) then
 			self:end_surge()
 		else
-			if(self.loaded) then
+			if self.loaded then
+				-- WeatherManager has already resumed the saved effect.
+				if level.is_wfx_playing() then self.stages.beginning = true end
 				self.loaded = false
 			end
 			-- blowout begins -----------------------------------------------------------------------------------------------------------------------------------------
@@ -1338,6 +1346,13 @@ function CSurgeManager:launch_rockets()
 	end
 end
 
+function CSurgeManager:SavePendingRespawns(actor)
+	-- Active emissions already carry these flags in the original AF3 packet.
+	for name, pending in pairs(self.levels_respawn or {}) do
+		xr_logic.pstor_store(actor, "surge_respawn_" .. name, not self.started and pending or nil)
+	end
+end
+
 function CSurgeManager:save(packet)
 	set_save_marker(packet, "save", false, "SurgeHide")
 	packet:w_bool(self.finished)
@@ -1365,7 +1380,8 @@ function CSurgeManager:save(packet)
 	set_save_marker(packet, "save", true, "SurgeHide")
 end
 
-function CSurgeManager:load(packet)
+function CSurgeManager:load(packet, actor)
+	local start = packet:r_tell()
 	set_save_marker(packet, "load", false, "SurgeHide")
 	self:initialize()
 	self.finished = packet:r_bool()
@@ -1386,16 +1402,33 @@ function CSurgeManager:load(packet)
 
 		self.surge_message = packet:r_stringZ()
 		self.surge_task_sect = packet:r_stringZ()
-		self.game_time_factor = packet:r_u32()
+		-- AF3 stores the original time factor before the delay. Native CoP
+		-- saves have just the delay followed by the SurgeHide size marker.
+		local pos = packet:r_tell()
+		-- Prefer a valid AF3 marker even if the delay resembles a native marker.
+		local has_factor = false
+		if packet:r_elapsed() >= 10 then
+			packet:r_seek(pos + 8)
+			has_factor = packet:r_u16() == pos + 8 - start
+			packet:r_seek(pos)
+		end
+		if has_factor then
+			self.game_time_factor = packet:r_u32()
+		end
 		
 		self.blowout_waves = {}
 		self.objects_to_kill={}
 		self.stages={}
 		self.body_tears={}
 		self.hitFactor=0
+	elseif actor then
+		for name in pairs(self.levels_respawn) do
+			self.levels_respawn[name] = xr_logic.pstor_retrieve(actor, "surge_respawn_" .. name, false)
+		end
 	end
 	self._delta = packet:r_u32()
-	self.loaded = true
+	self.loaded = self.started
+	self.refresh_covers = true
 	set_save_marker(packet, "load", true, "SurgeHide")
 end
 --------------------------------------------------------------------------------
@@ -1493,5 +1526,3 @@ function sound_started()
 	local m = get_surge_manager()
 	return m.started and m.blowout_sound
 end
-
-

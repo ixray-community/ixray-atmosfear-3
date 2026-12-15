@@ -4,8 +4,6 @@
 local weather_manager = nil
 local prev_sec = 0
 local diff_sec = 0
-local prev_sec_5 = 0
-local diff_game_2sec = 0
 
 boundaries =  {
 	zaton = 	{{0,-600},{400,-590},{580,-460},{800,-390},{800,830},{-445,820},{-490,715},{-567,607},{-620,423},{-622,-231},{-615,-470},{-568,-568},{-400,-590}},
@@ -46,9 +44,7 @@ distant_sounds = {
 class "WeatherManager"
 function WeatherManager:__init()
 	self.atmosfear=atmosfear.get_atmosfear()
-	self.wfx_time = 0
 	self.weather_fx = nil
-	self.update_time = 0
 	self.update_level = ""
 	self.forced_weather_change_on_time_change = false
 	self.last_hour = 0
@@ -63,16 +59,12 @@ function WeatherManager:__init()
 	
 	self.dof_factor=1
 	self.period="good"
-	self.transition_period=false
-	self.pre_blowout_period=false
 	self.curr_weather=""
 	self.next_weather=""
 	self.far_distances={}
 	self.dof_kernels={}
 	self.fx_started=nil
 	self.fx_ended=nil
-	self.last_period_change_hour=level.get_time_hours()
-	self.inited_time = 0
 	self.dof_enable=false
 	self.static_ini = get_cached_ini("environment\\static1.ltx")
 	self.static_test=false
@@ -86,54 +78,80 @@ function WeatherManager:__init()
 	self.distant_storm_prob = 0.5
 end
 
--- Вызывается после load(). Состояние погоды уже загружено.
+local epoch = game.CTime()
+epoch:set(2012, 1, 1, 0, 0, 0, 0)
+
+local function game_hour()
+	return math.floor(game.get_game_time():diffSec(epoch) / 3600)
+end
+
+local function map_weather()
+	local name = level.name()
+	local fallback = name == "labx8" and "indoor" or name == "jupiter_underground" and "indoor_ambient" or "atmosfear"
+	local maps = get_cached_ini("game_maps_single.ltx")
+	local weather = utils.cfg_get_string(maps, name, "weathers", db.actor, false, "", fallback)
+	if not weather or weather == "" or weather == "dynamic_default" or weather == "[default]" then
+		weather = fallback
+	end
+	return xr_logic.parse_condlist(db.actor, name, "weather", weather), fallback
+end
+
 function WeatherManager:reset()
-	local ini = get_cached_ini("game.ltx")
-	local weather = utils.cfg_get_string(ini, level.name(), "weathers", db.actor, false, "", "[default]")
-	self.levelWeather = weather
-
-	if weather == "[default]" then
-		-- сетим дефолтовую погоду
-		self.weather_list = xr_logic.parse_condlist(db.actor, level.name(), "weather", "[default]")
-	else
-		self.weather_list = xr_logic.parse_condlist(db.actor, level.name(), "weather", weather)
-	end
-
-	self.dof_kernels = xr_s.parse_ini_section_to_array(self.graphs_ini,"dof_kernels")
-	for cycle,dof in pairs(self.dof_kernels) do
-		self.far_distances[cycle]={}
-		local phase
-		
-		if cycle=="clear" or cycle=="partly" then	
-			phase="_0"
-		else
-			phase = ""
-		end
-		
-		local cycle_ltx=get_cached_ini(("environment\\weathers\\af3_dark_"..cycle..phase..".ltx"))
-		for h = 0, 23 do
-			local hour=self:get_hour_as_string(h)
-			self.far_distances[cycle][hour] = cycle_ltx:r_float(hour, "fog_distance")
-		end
-	end
-	
-	self.next_period_change_hour=self:get_next_period_change_hour(self.period)
+	if not db.actor then return end
+	self.update_level = level.name()
+	self.weather_list, self.fallback = map_weather()
 	self.inited_time = game.get_game_time()
-	self.last_hour=level.get_time_hours()
-	self.next_hour=self.last_hour+1
-	
-	if self.next_hour>23 then
-		self.next_hour=self.next_hour-24
+	self.next_thunder_at = nil
+	self.thunders = {}
+	self.thunder_index = 1
+	self.distant_storm_on = math.random() <= self.distant_storm_prob
+	prev_sec = 0
+
+	if not next(self.far_distances) then
+		self.dof_kernels = xr_s.parse_ini_section_to_array(self.graphs_ini, "dof_kernels")
+		for cycle in pairs(self.dof_kernels) do
+			local phase = (cycle == "clear" or cycle == "partly") and "_0" or ""
+			local ini = get_cached_ini("environment\\weathers\\af3_dark_" .. cycle .. phase .. ".ltx")
+			local distances = {}
+			for h = 0, 23 do
+				local key = self:get_hour_as_string(h)
+				distances[key] = ini:r_float(key, "fog_distance")
+			end
+			self.far_distances[cycle] = distances
+		end
 	end
-	
-	local rnd = math.random()
-	if rnd<=self.distant_storm_prob then
-		self.distant_storm_on = true
-	else
-		self.distant_storm_on = false
+
+	local hour = game_hour()
+	local saved = self.saved
+	if saved and saved.map and saved.map ~= self.update_level then
+		saved = nil
+		self.saved = nil
 	end
-	
-    self:select_weather(true)
+	self.period = saved and saved.period == "bad" and "bad" or "good"
+	self.state = {}
+	self.special = nil
+	self.last_game_hour = hour
+	self.period_end = nil
+	if saved then
+		self.last_game_hour = saved.last_game_hour or hour
+		self.period_end = saved.period_end
+		-- Legacy saves recorded only the hour on the 24-hour clock.
+		if not self.period_end and saved.next_period_change_hour then
+			local remaining = (saved.next_period_change_hour - level.get_time_hours()) % 24
+			self.period_end = hour + remaining
+		end
+		local name = saved.levelWeather
+		if name == "atmosfear_transition" or name == "atmosfear_pre_blowout" then
+			self.special = name
+		end
+		local st = saved.state and saved.state[name]
+		local graph = st and self:get_graph_by_name(name)
+		if graph and graph[st.current_state] and graph[st.next_state] then
+			self.state[name] = {current_state = st.current_state, next_state = st.next_state, graph = graph, graph_name = name}
+		end
+	end
+	self.period_end = self.period_end or self:get_next_period_change_hour(self.period)
+	self:select_weather(true)
 end
 
 function WeatherManager:round(n, precision)
@@ -153,50 +171,53 @@ function WeatherManager:get_level_name()
 end
 
 function WeatherManager:get_next_period_change_hour(period)
-	local hour=0
-	local level_name=self:get_level_name()
-	
-	if period=="good" then 
-		hour = math.random(math.ceil(self.atmosfear["opt_"..level_name.."_period_good_length"]*2/3),self.atmosfear["opt_"..level_name.."_period_good_length"])+self.last_period_change_hour+1
-	else
-		hour = math.random(math.ceil(self.atmosfear["opt_"..level_name.."_period_bad_length"]*2/3),self.atmosfear["opt_"..level_name.."_period_bad_length"])+self.last_period_change_hour+1
-	end
-	
-	if hour>23 then
-		hour=hour-24
-	end
-	
-	return hour
+	local key = "opt_" .. self:get_level_name() .. "_period_" .. period .. "_length"
+	local length = math.max(1, math.floor(tonumber(self.atmosfear[key]) or 6))
+	return game_hour() + math.random(math.ceil(length * 2 / 3), length) + 1
 end
 
-function WeatherManager:change_period()
-	local current_hour=level.get_time_hours()
-	local surge_manager=surge_manager.get_surge_manager()
-	local psi_manager= psi_storm_manager.get_psi_storm_manager()
-	
-	local g_time = game.get_game_time()
-	local diff_s = math.floor(surge_manager._delta - g_time:diffSec(surge_manager.last_surge_time))
-	local diff_p = math.floor(psi_manager._delta - g_time:diffSec(psi_manager.last_psi_storm_time))
-	
-	if (diff_s<7200 and self.atmosfear.opt_enable_blowout==1) or (diff_p<7200 and self.atmosfear.opt_enable_psi_storm==1) or level.is_wfx_playing() then
-		self.pre_blowout_period=true
-		self.next_period_change_hour=self.next_period_change_hour+1
-		if self.next_period_change_hour>23 then
-			self.next_period_change_hour=self.next_period_change_hour-24
-		end
+local function approaching(enabled, now, delay, last)
+	if not (enabled == true or tonumber(enabled) == 1) or not delay or not last then return false end
+	local remaining = delay - now:diffSec(last)
+	return remaining >= 0 and remaining < 7200
+end
+
+function WeatherManager:change_period(hour)
+	self.special = nil
+	if hour < self.last_game_hour then
+		self.period_end = self:get_next_period_change_hour(self.period)
+		return
 	end
-	
-	if current_hour==self.next_period_change_hour then
-		if self.period == "good" then		
-			self.period = "bad"
-		else
-			self.period = "good"
+	local now = game.get_game_time()
+	local surge = surge_manager.get_surge_manager()
+	local psi = psi_storm_manager.get_psi_storm_manager()
+	if approaching(self.atmosfear.opt_enable_blowout, now, surge._delta, surge.last_surge_time)
+		or approaching(self.atmosfear.opt_enable_psi_storm, now, psi._delta, psi.last_psi_storm_time) then
+		self.special = "atmosfear_pre_blowout"
+		self.period_end = math.max(hour, self.period_end) + 1
+	elseif hour >= self.period_end then
+		if hour == self.period_end then
+			self.special = "atmosfear_transition"
 		end
-		
-		self.last_period_change_hour=current_hour
-		self.next_period_change_hour=self:get_next_period_change_hour(self.period)
-		self.transition_period=true
+		self.period = self.period == "good" and "bad" or "good"
+		self.period_end = self:get_next_period_change_hour(self.period)
 	end
+end
+
+function WeatherManager:profile_changed(key)
+	if not db.actor or self.update_level ~= level.name() then return end
+	local active = "opt_" .. self:get_level_name() .. "_period_" .. self.period
+	if key == active or key == active .. "_length" then
+		self.period_end = self:get_next_period_change_hour(self.period)
+		self.weather_pending = true
+	end
+end
+
+function WeatherManager:get_weather_fx()
+	if level.is_wfx_playing() then return level.get_weather() end
+	local fx = self.saved and self.saved.weather_fx
+	if fx and fx ~= "nil" and fx ~= "" then return fx end
+	return nil
 end
 
 function WeatherManager:forced_weather_change()
@@ -268,43 +289,29 @@ function WeatherManager:get_hour_as_string(h)
 	return	hour_str
 end
 
--- Обновляем погоду раз в час.
 function WeatherManager:update()
-	if(level.is_wfx_playing()) then
-		self.weather_fx = level.get_weather()
-	else
-		self.weather_fx = nil
-	end
-	
-	if not benchmark.weather then
-		if self.last_hour~=level.get_time_hours() then
-				self.last_hour=level.get_time_hours()
-				self.next_hour=self.last_hour+1
-				
-				if self.next_hour>23 then
-					self.next_hour=self.next_hour-24
-				end
-				
-				for lvl,st in pairs(self.state) do
-					st.current_state=st.next_state
-					st.next_state=get_next_state(st.graph,st.current_state)
-				end
-				
-				self:change_period()
-			-- Устанавливаем погоду на текущем уровне
-			self:select_weather(false)
-		end
+	if not db.actor then return end
+	if self.update_level ~= level.name() then
+		self:reset()
+		return
 	end
 
-	diff_game_2sec = math.ceil(game.get_game_time():diffSec(self.inited_time)/level.get_time_factor()*5)
-	if (prev_game_2sec~=diff_game_2sec) then
-		prev_game_2sec = diff_game_2sec
+	if level.is_wfx_playing() then
+		self.weather_fx = level.get_weather()
+		self.weather_pending = true
+		self:stop_meteorites()
+		return
 	end
-	
-	diff_sec = math.ceil(game.get_game_time():diffSec(self.inited_time)/level.get_time_factor())
-	if (prev_sec~=diff_sec) then
+	self.weather_fx = nil
+	if not (benchmark and benchmark.weather) and (self.weather_pending or self.forced_weather_change_on_time_change
+		or self.last_game_hour ~= game_hour()) then
+		self:select_weather(false)
+	end
+
+	diff_sec = math.ceil(game.get_game_time():diffSec(self.inited_time) / level.get_time_factor())
+	if prev_sec ~= diff_sec then
 		prev_sec = diff_sec
-		if string.sub(self.levelWeather,1,9)=="atmosfear" then
+		if self.levelWeather and self.levelWeather:sub(1, 9) == "atmosfear" then
 			self:meteorites()
 			self:distant_storm()
 		end
@@ -328,9 +335,9 @@ function WeatherManager:get_moon_phase()
 	
 	local phase
 	if self.atmosfear.opt_moon_phase=="28days" then
-		phase = math.floor(math.mod(day,28)/3.5)
+		phase = math.floor((day % 28)/3.5)
 	elseif self.atmosfear.opt_moon_phase=="8days" then
-		phase = math.mod(day,8)
+		phase = day % 8
 	else
 		phase = string.sub(self.atmosfear.opt_moon_phase,5)
 	end
@@ -339,153 +346,133 @@ function WeatherManager:get_moon_phase()
 end
 
 function WeatherManager:select_weather(now)
-	local weather = xr_logic.pick_section_from_condlist(db.actor, db.actor, self.weather_list)
-
-	if weather=="atmosfear" then
-		local level_name=self:get_level_name()
-		if self.transition_period==true then
-			weather = weather.."_transition"
-			self.transition_period=false
-		elseif self.pre_blowout_period==true then
-			weather = weather.."_pre_blowout"
-			self.pre_blowout_period=false
-		else
-			weather = weather.."_"..self.atmosfear["opt_"..level_name.."_period_"..self.period]
-		end
-
+	if not db.actor then return end
+	if self.update_level ~= level.name() then
+		self:reset()
+		return
 	end
-	
+	if level.is_wfx_playing() then
+		-- A running effect owns the sky. Never restart it on an hourly tick.
+		self.saved = nil
+		self.weather_fx = level.get_weather()
+		self.weather_pending = true
+		self.forced_weather_change_on_time_change = self.forced_weather_change_on_time_change or now
+		return
+	end
+
+	local saved = self.saved
+	local fx = self:get_weather_fx()
+	self.saved = nil
+	local hour = game_hour()
+	if hour ~= self.last_game_hour and not fx then
+		-- Advance once, even when sleep or a surge skipped several hours.
+		self:change_period(hour)
+		for _, st in pairs(self.state) do
+			st.current_state = st.next_state
+			st.next_state = get_next_state(st.graph)
+		end
+		self.last_game_hour = hour
+	end
+	self.last_hour = level.get_time_hours()
+	self.next_hour = (self.last_hour + 1) % 24
+	now = now or self.forced_weather_change_on_time_change or false
+	local weather = self.weather_list and xr_logic.pick_section_from_condlist(db.actor, db.actor, self.weather_list)
+	if not weather or weather == "" then weather = self.fallback end
+	if weather == "atmosfear" then
+		local preset = self.atmosfear["opt_" .. self:get_level_name() .. "_period_" .. self.period]
+		weather = self.special or "atmosfear_" .. (preset or "clear_foggy")
+		if not self:get_graph_by_name(weather) then
+			weather = "atmosfear_clear_foggy"
+		end
+	end
+
+	local graph = self:get_graph_by_name(weather)
+	local cycle = weather
+	if graph then
+		local st = self.state[weather]
+		if not st then
+			st = self:init_by_graph(graph, weather)
+			self.state = {[weather] = st}
+		end
+		cycle = "af3_" .. self.atmosfear.opt_night_brightness .. "_" .. st.current_state
+		if st.current_state == "clear" or st.current_state == "partly" then
+			cycle = cycle .. "_" .. self:get_moon_phase()
+		end
+		self.curr_weather = not now and self.far_distances[self.next_weather] and self.next_weather or st.current_state
+		self.next_weather = st.current_state
+	end
 	self.levelWeather = weather
-	local graph=self:get_graph_by_name(weather)
-	local weather_section_name=""
-	
-	if graph==nil then
-		self.state[weather]=nil
-		weather_section_name=weather
-	else
-		if self.state[weather]==nil or self.state[weather].graph_name~=weather then
-			self.state={}
-			self.state[weather]=self:init_by_graph(graph,weather)
-		end
-		
-		local st=self.state[weather]
-		weather_section_name="af3_"..self.atmosfear.opt_night_brightness.."_"..st.current_state
-		
-		if st.current_state=="clear" or st.current_state=="partly" then
-			weather_section_name = weather_section_name.."_"..self:get_moon_phase()
-		end
-
-		if now then 				
-			self.curr_weather=st.current_state
-			self.next_weather=st.current_state
-		else
-			self.curr_weather=self.next_weather
-			self.next_weather=st.current_state
-		end
+	local restored = saved and not fx and not self.forced_weather_change_on_time_change
+		and saved.levelWeather == weather and af3_weather.restore_cycle(saved.weather_cycle, cycle)
+	if restored and self.far_distances[saved.curr_weather] then
+		self.curr_weather = saved.curr_weather
 	end
-	
-	if now then
-		self.last_hour=level.get_time_hours()
-		self.next_hour=self.last_hour+1
-		if self.next_hour>23 then
-			self.next_hour=self.next_hour-24
-		end
+	if not restored then
+		level.set_weather(cycle, now)
 	end
-	
-	if self.forced_weather_change_on_time_change then
-		now = true
-		self.forced_weather_change_on_time_change = false
+	self.forced_weather_change_on_time_change = false
+	if fx and graph and saved.wfx_time and saved.wfx_time > 0 then
+		level.start_weather_fx_from_time(fx, saved.wfx_time)
 	end
-	
-	if not(self.weather_fx) then
-		level.set_weather(weather_section_name,now)
-	else
-		level.start_weather_fx_from_time(self.weather_fx, self.wfx_time)
-	end
+	self.weather_fx = self:get_weather_fx()
+	self.weather_pending = self.weather_fx ~= nil
 end
 
--- Возвращает начальное состояние погоды.
 function WeatherManager:init_by_graph(graph,graph_name)
-	local cur_state=get_next_state(graph,"")
-	local next_state=get_next_state(graph,cur_state)
+	local cur_state=get_next_state(graph)
+	local next_state=get_next_state(graph)
 	
 	return {current_state=cur_state,next_state=next_state,graph_name=graph_name,graph=graph}
 end
--- Возвращает одно из следующих состояний графа, согласно прописанным вероятностям.
-function get_next_state(graph,state)
-	local sum=0
-	
-	for st,prob in pairs(graph) do
-		sum=sum+prob
+function get_next_state(graph)
+	local total = 0
+	for _, weight in pairs(graph) do
+		total = total + weight
 	end
-	
-	local rnd=math.random()*sum
-	local next_state
-	
-	for st,prob in pairs(graph) do
-		next_state=st
-		rnd=rnd-prob
-		if (rnd<=0) then
-			break
-		end
+	local roll = math.random() * total
+	local selected
+	for cycle, weight in pairs(graph) do
+		selected = cycle
+		roll = roll - weight
+		if roll < 0 then break end
 	end
-	return next_state
+	return selected
 end
 
--- Получить граф (таблицу переходов состояний погоды) по его названию и названию игрового уровня
 function WeatherManager:get_graph_by_name(name)
-	if not self.graphs[name] then
-		self.graphs[name] = xr_s.parse_ini_section_to_array(self.graphs_ini,name)
+	if self.graphs[name] == nil then
+		local graph = {}
+		for cycle, value in pairs(xr_s.parse_ini_section_to_array(self.graphs_ini, name) or {}) do
+			local weight = tonumber(value)
+			if weight and weight > 0 then graph[cycle] = weight end
+		end
+		self.graphs[name] = next(graph) and graph or false
 	end
-	
-	return self.graphs[name]
+	return self.graphs[name] or nil
 end
 
 function WeatherManager:load(F)
-	local data = GetStorageVar("weather_mgr", {})
-
-	self.levelWeather = data.levelWeather
-	self.period = data.period
-
-	if self.levelWeather == "atmosfear_transition" then
-		self.transition_period = true
-	end
-	
-	if self.levelWeather == "atmosfear_pre_blowout" then
-		self.pre_blowout_period = true
-	end
-
-	self.last_period_change_hour = data.last_period_change_hour
-	self.next_period_change_hour = data.next_period_change_hour
-	
-	if data.state ~= nil then
-		self.state = data.state
-	else
-		self.curr_weather = "default"	
-		self.next_weather = "default"	
-	end
-
-	self.curr_weather = data.curr_weather
-	self.next_weather = data.next_weather
-
-	self.update_time = data.update_time
-
-	if(data.weather_fx~="nil") then
-		self.weather_fx = data.weather_fx
-		self.wfx_time = data.wfx_time
-	end
+	self.saved = GetStorageVar("weather_mgr", {})
+	self.update_level = ""
+	self.weather_list = nil
+	self.weather_pending = false
+	self.forced_weather_change_on_time_change = false
+	self.weather_fx = self:get_weather_fx()
 end
 
 function WeatherManager:save(F)
+	if self.saved or self.update_level ~= level.name() then return end
+	local fx = self:get_weather_fx()
 	SetStorageVar("weather_mgr", {
+		map = self.update_level,
 		levelWeather = self.levelWeather,
 		period = self.period,
-		last_period_change_hour = self.last_period_change_hour,
-		next_period_change_hour = self.next_period_change_hour,
+		period_end = self.period_end,
+		last_game_hour = self.last_game_hour,
 		state = self.state,
-		update_time = self.update_time,
-		weather_fx = tostring(self.weather_fx),
-		wfx_time = level.get_wfx_time(),
+		weather_fx = tostring(fx),
+		wfx_time = fx and level.get_wfx_time() or 0,
+		weather_cycle = af3_weather.capture_cycle(self.update_level),
 		curr_weather = self.curr_weather,
 		next_weather = self.next_weather,
 	})

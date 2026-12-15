@@ -170,8 +170,7 @@ function update_af3_period_or_length(option_name, option_value)
 			local changed = atm_mgr[option_name] ~= option_value
 			atm_mgr[option_name] = option_value
 			if changed then
-				--SemiLog("call :level_weathers.get_weather_manager():get_next_period_change_hour(level_weathers.get_weather_manager().period)")
-				level_weathers.get_weather_manager():get_next_period_change_hour(level_weathers.get_weather_manager().period)
+				level_weathers.get_weather_manager():profile_changed(option_name)
 			end
 		end
 	end, option_name, option_value)
@@ -184,8 +183,7 @@ function update_af3_moon_or_brightness(option_name, option_value)
 			local changed = atm_mgr[option_name] ~= option_value
 			atm_mgr[option_name] = option_value
 			if changed then
-				--SemiLog("call :level_weathers.get_weather_manager():select_weather(true)")
-				level_weathers.get_weather_manager():select_weather(true)
+				level_weathers.get_weather_manager():forced_weather_change()
 			end
 		end
 	end, option_name, option_value)

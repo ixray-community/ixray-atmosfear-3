@@ -664,7 +664,7 @@ end
 function FalloutManager:load(packet)
 	local data = GetStorageVar("fallout_mgr", {})
 	
-	if data.inited_time ~= nil then self.inited_time = utils.get_CTime_from_table(data.inited_time) end
+	if data.inited_time ~= nil then self.inited_time = atmosfear.restore_time(data.inited_time) end
 	if data.finished ~= nil then self.finished = data.finished end
 	if data.fallout_in_progress ~= nil then self.fallout_in_progress = data.fallout_in_progress end
 	if data.nextFalloutIn ~= nil then self.nextFalloutIn = data.nextFalloutIn end
@@ -678,7 +678,7 @@ function FalloutManager:load(packet)
 		if data.fallout_task_sect ~= nil then self.fallout_task_sect = data.fallout_task_sect end
 		
 		if data.last_save_time ~= nil then
-			local last_save_time = utils.get_CTime_from_table(data.last_save_time)
+			local last_save_time = atmosfear.restore_time(data.last_save_time)
 			--SemiLog("FalloutManager diffSec load "..tostring(last_save_time))
 			local diff=math.abs(game.get_game_time():diffSec(last_save_time))
 			--SemiLog("FalloutManager diffSec load end "..tostring(last_save_time))

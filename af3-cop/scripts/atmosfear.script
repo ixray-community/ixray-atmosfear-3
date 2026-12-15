@@ -133,6 +133,16 @@ function CAtmosFear:hit_power(power,hit_type)
 	return hit_power
 end
 
+-- CTime:set mutates the object and returns no value.
+function restore_time(data)
+	if not data or not data.Y or data.Y == -2000 then
+		return game.get_game_time()
+	end
+	local time = game.CTime()
+	time:set(data.Y + 2000, data.M, data.D, data.h, data.m, data.s, data.ms)
+	return time
+end
+
 function CAtmosFear:save(packet)
 	SetStorageVar("atmosfear_mgr", {
 		opt_weather_balance_presets = self.opt_weather_balance_presets,
@@ -170,39 +180,13 @@ function CAtmosFear:save(packet)
 end
 
 function CAtmosFear:load(packet)
+	-- Old saves may have no AF3 settings or only a subset of them.
 	local data = GetStorageVar("atmosfear_mgr", {})
-	
-	self.opt_weather_balance_presets = data.opt_weather_balance_presets
-	self.opt_weather_length_presets = data.opt_weather_length_presets
-	self.opt_zaton_period_good = data.opt_zaton_period_good
-	self.opt_zaton_period_bad = data.opt_zaton_period_bad
-	self.opt_zaton_period_good_length = data.opt_zaton_period_good_length
-	self.opt_zaton_period_bad_length = data.opt_zaton_period_bad_length
-	self.opt_jupiter_period_good = data.opt_jupiter_period_good
-	self.opt_jupiter_period_bad = data.opt_jupiter_period_bad
-	self.opt_jupiter_period_good_length = data.opt_jupiter_period_good_length
-	self.opt_jupiter_period_bad_length = data.opt_jupiter_period_bad_length
-	self.opt_pripyat_period_good = data.opt_pripyat_period_good
-	self.opt_pripyat_period_bad = data.opt_pripyat_period_bad
-	self.opt_pripyat_period_good_length = data.opt_pripyat_period_good_length
-	self.opt_pripyat_period_bad_length = data.opt_pripyat_period_bad_length
-	self.opt_enable_blowout = data.opt_enable_blowout
-	self.opt_blowout_freq = data.opt_blowout_freq
-	self.opt_blowout_fate = data.opt_blowout_fate
-	self.opt_blowout_warning = data.opt_blowout_warning
-	self.opt_blowout_task = data.opt_blowout_task
-	self.opt_enable_fallout = data.opt_enable_fallout
-	self.opt_fallout_freq = data.opt_fallout_freq
-	self.opt_fallout_fate = data.opt_fallout_fate
-	self.opt_fallout_warning = data.opt_fallout_warning
-	self.opt_fallout_task = data.opt_fallout_task
-	self.opt_enable_psi_storm = data.opt_enable_psi_storm
-	self.opt_psi_storm_freq = data.opt_psi_storm_freq
-	self.opt_psi_storm_fate = data.opt_psi_storm_fate
-	self.opt_psi_storm_warning = data.opt_psi_storm_warning
-	self.opt_psi_storm_task = data.opt_psi_storm_task
-	self.opt_moon_phase = data.opt_moon_phase
-	self.opt_night_brightness = data.opt_night_brightness
+	for key, value in pairs(data) do
+		if type(key) == "string" and key:match("^opt_") and self[key] ~= nil then
+			self[key] = value
+		end
+	end
 end
 
 function CAtmosFear:loadDefaultParameters()
@@ -280,4 +264,3 @@ function get_atmosfear()
 	end
 	return atmosfear
 end
-
